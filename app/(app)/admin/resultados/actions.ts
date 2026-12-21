@@ -27,7 +27,12 @@ export async function sincronizarResultados(tournamentId: number): Promise<Resul
   });
 
   if (error) {
-    return { error: "No se pudo conectar con la sincronización. Intenta de nuevo." };
+    // La Edge Function manda el motivo real (cuota agotada, secreto
+    // faltante, error de BD) en el body de la respuesta no-2xx — se
+    // muestra tal cual para no depender de adivinar la causa.
+    const contexto = (error as { context?: Response }).context;
+    const mensaje = await contexto?.json().catch(() => null);
+    return { error: mensaje?.error ?? "No se pudo conectar con la sincronización. Intenta de nuevo." };
   }
 
   // También toca Tabla/Partidos del torneo, cuyo path exacto no se conoce
