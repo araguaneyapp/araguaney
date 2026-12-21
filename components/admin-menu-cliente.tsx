@@ -96,9 +96,9 @@ export function AdminMenuCliente({ torneoId }: { torneoId: number }) {
       partes.push(`${resultado.sin_mapear} sin mapear a la API`);
     }
     partes.push(
-      resultado.tabla_omitida
-        ? "tabla pendiente (la API no trae goles)"
-        : `tabla al día (${resultado.tabla_actualizada ?? 0} equipos)`
+      resultado.tabla_error
+        ? `la tabla no se pudo recalcular (${resultado.tabla_error})`
+        : `tabla recalculada (${resultado.tabla_recalculada ?? 0} equipos cambiaron)`
     );
     setResumen(partes.join(" · "));
     router.refresh();

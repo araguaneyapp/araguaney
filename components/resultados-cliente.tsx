@@ -105,11 +105,13 @@ function CampoNumero({
 
 function FilaPartido({
   partido,
+  torneoId,
   esKO,
   onGuardado,
   filaRef,
 }: {
   partido: PartidoAdmin;
+  torneoId: number;
   esKO: boolean;
   onGuardado: (id: number, cambios: Partial<PartidoAdmin>) => void;
   filaRef?: (el: HTMLDivElement | null) => void;
@@ -166,6 +168,10 @@ function FilaPartido({
       setError("No se pudo guardar. Intenta de nuevo.");
       return;
     }
+
+    // La tabla de posiciones se calcula desde nuestros partidos. Si esto falla
+    // el resultado ya quedó guardado; se recalcula en el próximo guardado.
+    await supabase.rpc("recalcular_tabla", { p_tournament_id: torneoId });
 
     onGuardado(partido.id, { ...cambios, editado_manual: true } as Partial<PartidoAdmin>);
   };
@@ -313,10 +319,12 @@ function FilaPartido({
 
 export function ResultadosCliente({
   partidos: iniciales,
+  torneoId,
   config,
   volverA,
 }: {
   partidos: PartidoAdmin[];
+  torneoId: number;
   config: ConfigTorneo;
   volverA: string;
 }) {
@@ -382,6 +390,7 @@ export function ResultadosCliente({
               <FilaPartido
                 key={partido.id}
                 partido={partido}
+                torneoId={torneoId}
                 esKO={esKO && (partido.leg === 2 || partido.leg == null)}
                 onGuardado={actualizar}
                 filaRef={(el) => {

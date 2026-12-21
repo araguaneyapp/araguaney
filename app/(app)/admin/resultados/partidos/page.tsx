@@ -56,6 +56,11 @@ export default async function AdminResultadosPartidosPage() {
   }));
 
   return (
-    <ResultadosCliente partidos={partidos} config={torneo.config} volverA="/admin/resultados" />
+    <ResultadosCliente
+      partidos={partidos}
+      torneoId={torneo.id}
+      config={torneo.config}
+      volverA="/admin/resultados"
+    />
   );
 }

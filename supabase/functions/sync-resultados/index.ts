@@ -325,6 +325,13 @@ async function sincronizar(req: Request): Promise<Response> {
 
   }
 
+  // La tabla se calcula desde nuestros propios partidos (no desde la API):
+  // ver sql/recalcular-tabla.sql. Falla sin tumbar los resultados ya guardados.
+  const { data: cambiosTabla, error: errorTabla } = await supabase.rpc(
+    "recalcular_tabla",
+    { p_tournament_id: tournament_id }
+  );
+
   return Response.json({
     ok: true,
     llamadas,
@@ -333,7 +340,8 @@ async function sincronizar(req: Request): Promise<Response> {
     sin_resultado_aun: sinResultadoAun,
     sin_mapear: sinMapear,
     tabla_actualizada: tablaActualizada,
-    tabla_omitida: !SINCRONIZAR_TABLA,
+    tabla_recalculada: errorTabla ? null : (cambiosTabla as number) ?? 0,
+    tabla_error: errorTabla?.message ?? null,
     estados_vistos: [...estadosVistos],
   });
 }

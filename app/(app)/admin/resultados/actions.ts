@@ -12,7 +12,8 @@ type ResultadoSync = {
   sin_resultado_aun?: number;
   sin_mapear?: number;
   tabla_actualizada?: number;
-  tabla_omitida?: boolean;
+  tabla_recalculada?: number | null;
+  tabla_error?: string | null;
 };
 
 /**
