@@ -95,7 +95,11 @@ export function AdminMenuCliente({ torneoId }: { torneoId: number }) {
     if (resultado.sin_mapear) {
       partes.push(`${resultado.sin_mapear} sin mapear a la API`);
     }
-    partes.push(`tabla al día (${resultado.tabla_actualizada ?? 0} equipos)`);
+    partes.push(
+      resultado.tabla_omitida
+        ? "tabla pendiente (la API no trae goles)"
+        : `tabla al día (${resultado.tabla_actualizada ?? 0} equipos)`
+    );
     setResumen(partes.join(" · "));
     router.refresh();
   };

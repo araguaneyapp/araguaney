@@ -32,16 +32,41 @@ type FixtureStatus = {
   reason?: { short: string };
 };
 
+// `status` era un objeto { started, finished, ... }; hoy la API lo manda como
+// texto ("Ended", ...). Se aceptan las dos formas.
 type Fixture = {
   id: number;
+  leagueId?: number;
   home: EquipoFixture;
   away: EquipoFixture;
-  status: FixtureStatus;
+  status: FixtureStatus | string;
 };
 
+// Antes `response` era una lista de grupos con `matches`; hoy es
+// { matches: [...] } directo. Se aceptan las dos formas.
 type RespuestaFecha = {
-  response: { matches: Fixture[] }[];
+  response: { matches: Fixture[] }[] | { matches: Fixture[] };
 };
+
+function partidosDeRespuesta(data: RespuestaFecha): Fixture[] | null {
+  const r = data.response;
+  if (Array.isArray(r)) return r.flatMap((g) => g.matches ?? []);
+  if (r && Array.isArray(r.matches)) return r.matches;
+  return null;
+}
+
+/**
+ * Solo "Ended" cuenta como finalizado; cualquier otro texto se trata como
+ * "no hay resultado todavía" (no se escribe nada), para no guardar un
+ * marcador parcial por no conocer todos los estados de la API.
+ */
+function estadoDe(fixture: Fixture): { started: boolean; finished: boolean } {
+  if (typeof fixture.status === "string") {
+    const finished = fixture.status === "Ended";
+    return { started: finished, finished };
+  }
+  return { started: fixture.status.started, finished: fixture.status.finished };
+}
 
 type PartidoPendiente = {
   id: number;
@@ -75,7 +100,25 @@ function comoFecha(d: Date): string {
   return d.toISOString().slice(0, 10).replace(/-/g, "");
 }
 
+/** Recorte del JSON crudo de la API para mostrarlo en el mensaje de error. */
+function recorte(texto: string): string {
+  return texto.replace(/\s+/g, " ").slice(0, 300);
+}
+
+// Cualquier excepción no controlada se devuelve como JSON legible (si no,
+// Supabase responde un 500 mudo y la app solo muestra un mensaje genérico).
 Deno.serve(async (req) => {
+  try {
+    return await sincronizar(req);
+  } catch (e) {
+    return Response.json(
+      { error: `Falló la sincronización: ${e instanceof Error ? e.message : String(e)}` },
+      { status: 500 }
+    );
+  }
+});
+
+async function sincronizar(req: Request): Promise<Response> {
   const { tournament_id } = (await req.json()) as { tournament_id: number };
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
@@ -128,6 +171,7 @@ Deno.serve(async (req) => {
   let actualizados = 0;
   let sinResultadoAun = 0;
   let sinMapear = 0;
+  const estadosVistos = new Set<string>();
 
   if (pendientes.length > 0) {
     // El bucket de "fecha" de esta API no siempre coincide con la fecha UTC
@@ -155,11 +199,19 @@ Deno.serve(async (req) => {
 
       if (!resp.ok) continue; // esa fecha en particular falló, se sigue con las demás
 
-      const data = (await resp.json()) as RespuestaFecha;
-      for (const grupo of data.response ?? []) {
-        for (const fixture of grupo.matches ?? []) {
-          fixturesPorPar.set(`${fixture.home.id}-${fixture.away.id}`, fixture);
-        }
+      const texto = await resp.text();
+      const data = JSON.parse(texto) as RespuestaFecha;
+      const partidos = partidosDeRespuesta(data);
+      if (!partidos) {
+        return Response.json(
+          { error: `La API cambió de formato (fecha ${fecha}): ${recorte(texto)}` },
+          { status: 502 }
+        );
+      }
+      // El endpoint por fecha trae todas las ligas del día: solo interesa la del torneo.
+      for (const fixture of partidos) {
+        if (fixture.leagueId !== torneo.api_league_id) continue;
+        fixturesPorPar.set(`${fixture.home.id}-${fixture.away.id}`, fixture);
       }
     }
 
@@ -178,12 +230,17 @@ Deno.serve(async (req) => {
         continue;
       }
 
-      if (!fixture.status.started) {
+      estadosVistos.add(
+        typeof fixture.status === "string" ? fixture.status : "(objeto)"
+      );
+      const estado = estadoDe(fixture);
+
+      if (!estado.started) {
         sinResultadoAun++;
         continue; // todavía no arranca: el score en 0-0 no es un resultado real
       }
 
-      const status = fixture.status.finished ? "finished" : "live";
+      const status = estado.finished ? "finished" : "live";
 
       const { error: errorUpdate } = await supabase
         .from("matches")
@@ -191,7 +248,7 @@ Deno.serve(async (req) => {
           status,
           marcador_local: fixture.home.score,
           marcador_visitante: fixture.away.score,
-          resuelto_en: fixture.status.finished ? "agregado" : null,
+          resuelto_en: estado.finished ? "agregado" : null,
           api_id: fixture.id,
         })
         .eq("id", partido.id);
@@ -202,50 +259,70 @@ Deno.serve(async (req) => {
 
   // Tabla de posiciones: una sola llamada, se trae completa tal cual (no se
   // recalcula desde resultados, por los 11 criterios de desempate oficiales).
+  // Desde dic-2026 la API manda la tabla sin goles, puntos ni posición (solo
+  // played/wins/draws/losses), así que escribirla dejaría gf/gc/dg inconsistentes.
+  // Se deja apagada hasta que haya una fuente completa.
+  const SINCRONIZAR_TABLA = false;
   let tablaActualizada = 0;
-  llamadas++;
-  const respStandings = await fetch(
-    `https://${apiHost}/football-get-standing-all?leagueid=${torneo.api_league_id}`,
-    { headers: { "x-rapidapi-host": apiHost, "x-rapidapi-key": apiKey } }
-  );
-
-  if (respStandings.ok) {
-    const { data: equipos } = await supabase
-      .from("teams")
-      .select("id, api_id")
-      .eq("tournament_id", tournament_id)
-      .not("api_id", "is", null);
-
-    const equipoIdPorApiId = new Map(
-      (equipos ?? []).map((e) => [e.api_id as number, e.id as number])
+  if (SINCRONIZAR_TABLA) {
+    llamadas++;
+    const respStandings = await fetch(
+      `https://${apiHost}/football-get-standing-all?leagueid=${torneo.api_league_id}`,
+      { headers: { "x-rapidapi-host": apiHost, "x-rapidapi-key": apiKey } }
     );
 
-    const dataStandings = (await respStandings.json()) as RespuestaStandings;
-    for (const fila of dataStandings.response?.standing ?? []) {
-      const equipoId = equipoIdPorApiId.get(fila.id);
-      if (!equipoId) continue; // equipo sin api_id mapeado todavía
+    if (respStandings.ok) {
+      const { data: equipos } = await supabase
+        .from("teams")
+        .select("id, api_id")
+        .eq("tournament_id", tournament_id)
+        .not("api_id", "is", null);
 
-      const [gf, gc] = fila.scoresStr.split("-").map(Number);
-
-      const { error: errorStanding } = await supabase.from("standings").upsert(
-        {
-          tournament_id,
-          equipo_id: equipoId,
-          posicion: fila.idx,
-          pj: fila.played,
-          g: fila.wins,
-          e: fila.draws,
-          p: fila.losses,
-          gf,
-          gc,
-          dg: fila.goalConDiff,
-          pts: fila.pts,
-        },
-        { onConflict: "tournament_id,equipo_id" }
+      const equipoIdPorApiId = new Map(
+        (equipos ?? []).map((e) => [e.api_id as number, e.id as number])
       );
 
-      if (!errorStanding) tablaActualizada++;
+      const textoStandings = await respStandings.text();
+      const dataStandings = JSON.parse(textoStandings) as RespuestaStandings;
+      if (!Array.isArray(dataStandings.response?.standing)) {
+        return Response.json(
+          { error: `La API cambió el formato de la tabla: ${recorte(textoStandings)}` },
+          { status: 502 }
+        );
+      }
+      for (const fila of dataStandings.response.standing) {
+        const equipoId = equipoIdPorApiId.get(fila.id);
+        if (!equipoId) continue; // equipo sin api_id mapeado todavía
+
+        if (typeof fila.scoresStr !== "string" || fila.pts == null || fila.idx == null) {
+          return Response.json(
+            { error: `La tabla de la API no trae los campos esperados: ${recorte(JSON.stringify(fila))}` },
+            { status: 502 }
+          );
+        }
+        const [gf, gc] = fila.scoresStr.split("-").map(Number);
+
+        const { error: errorStanding } = await supabase.from("standings").upsert(
+          {
+            tournament_id,
+            equipo_id: equipoId,
+            posicion: fila.idx,
+            pj: fila.played,
+            g: fila.wins,
+            e: fila.draws,
+            p: fila.losses,
+            gf,
+            gc,
+            dg: fila.goalConDiff,
+            pts: fila.pts,
+          },
+          { onConflict: "tournament_id,equipo_id" }
+        );
+
+        if (!errorStanding) tablaActualizada++;
+      }
     }
+
   }
 
   return Response.json({
@@ -256,5 +333,7 @@ Deno.serve(async (req) => {
     sin_resultado_aun: sinResultadoAun,
     sin_mapear: sinMapear,
     tabla_actualizada: tablaActualizada,
+    tabla_omitida: !SINCRONIZAR_TABLA,
+    estados_vistos: [...estadosVistos],
   });
-});
+}
